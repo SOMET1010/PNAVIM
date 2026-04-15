@@ -1,160 +1,176 @@
-import { useAuth } from "@/_core/hooks/useAuth";
+import DashboardLayout from "@/components/DashboardLayout";
 import { trpc } from "@/lib/trpc";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { getLoginUrl } from "@/const";
-import { CreditCard, Shield, QrCode, Download, Share2, ArrowRight } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { MapPin, Upload, BarChart3, Signal, SignalZero } from "lucide-react";
 import { useLocation } from "wouter";
-import { useEffect } from "react";
+import { Button } from "@/components/ui/button";
 
-/**
- * Écran 1 — Page d'accueil / Connexion
- * Design system gouvernemental ivoirien
- * Parcours simplifié : connexion via Manus OAuth
- */
 export default function Home() {
-  const { user, loading, isAuthenticated } = useAuth();
+  const stats = trpc.dashboard.stats.useQuery();
+  const recentImports = trpc.dashboard.recentImports.useQuery();
   const [, setLocation] = useLocation();
 
-  // Vérifier le statut OTP
-  const otpStatus = trpc.otp.status.useQuery(undefined, {
-    enabled: isAuthenticated,
-  });
-
-  // Rediriger selon le statut de vérification email
-  useEffect(() => {
-    if (isAuthenticated && user && otpStatus.data) {
-      if (otpStatus.data.verified) {
-        setLocation("/ma-carte");
-      } else {
-        setLocation("/verify-email");
-      }
-    }
-  }, [isAuthenticated, user, otpStatus.data, setLocation]);
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="animate-pulse flex flex-col items-center gap-4">
-          <div className="w-16 h-16 rounded-2xl bg-primary/20" />
-          <div className="h-4 w-32 rounded bg-muted" />
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen flex flex-col bg-background">
-      {/* Tricolor bar */}
-      <div className="tricolor-bar"><div /><div /><div /></div>
-
-      {/* Header minimal */}
-      <header className="px-4 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center">
-            <CreditCard className="w-5 h-5 text-primary-foreground" />
-          </div>
-          <div>
-            <h1 className="text-base font-semibold tracking-tight">CarteCI</h1>
-            <p className="text-[10px] text-muted-foreground leading-none">Administration ivoirienne</p>
-          </div>
+    <DashboardLayout>
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Tableau de bord</h1>
+          <p className="text-muted-foreground mt-1">
+            Programme Zones Blanches 2026 — Vue d'ensemble
+          </p>
         </div>
-        <div className="flex items-center gap-1">
-          <div className="w-2.5 h-2.5 rounded-full bg-ci-orange" />
-          <div className="w-2.5 h-2.5 rounded-full bg-white border border-border" />
-          <div className="w-2.5 h-2.5 rounded-full bg-ci-green" />
-        </div>
-      </header>
 
-      {/* Hero Section */}
-      <main className="flex-1 flex flex-col items-center justify-center px-4 pb-8">
-        <div className="w-full max-w-md mx-auto space-y-8">
-          {/* Badge officiel */}
-          <div className="text-center">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-ci-green/10 text-ci-green">
-              <Shield className="w-3 h-3" />
-              Outil officiel — ANSUT
-            </span>
-          </div>
-
-          {/* Titre */}
-          <div className="text-center space-y-3">
-            <h2 className="text-2xl sm:text-3xl font-bold tracking-tight leading-tight">
-              Votre carte de visite<br />
-              <span className="text-primary">numérique</span>
-            </h2>
-            <p className="text-sm text-muted-foreground leading-relaxed max-w-xs mx-auto">
-              Générez et partagez votre carte de visite professionnelle en quelques secondes.
-              Réservé aux agents de l'Administration.
-            </p>
-          </div>
-
-          {/* Carte de prévisualisation */}
-          <Card className="border-0 shadow-lg overflow-hidden">
-            <div className="h-1.5 flex">
-              <div className="flex-1 bg-ci-orange" />
-              <div className="flex-1 bg-white" />
-              <div className="flex-1 bg-ci-green" />
-            </div>
-            <CardContent className="p-5">
-              <div className="flex items-start gap-3">
-                <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center text-primary font-bold text-lg shrink-0">
-                  CI
-                </div>
-                <div className="space-y-0.5 min-w-0">
-                  <p className="font-semibold text-sm">Nom Prénom</p>
-                  <p className="text-xs text-primary">Fonction / Titre</p>
-                  <p className="text-xs text-muted-foreground">Ministère / Direction</p>
-                </div>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-sm font-medium">Total localités</CardTitle>
+              <MapPin className="h-4 w-4 text-muted-foreground" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold">
+                {stats.data?.totalLocalites?.toLocaleString("fr-FR") ?? "—"}
               </div>
-              <div className="mt-3 pt-3 border-t border-border/50 flex items-center gap-4 text-[11px] text-muted-foreground">
-                <span>+225 XX XX XX XX</span>
-                <span>nom@gouv.ci</span>
+              <p className="text-xs text-muted-foreground">localités consolidées</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-sm font-medium">Zones blanches</CardTitle>
+              <SignalZero className="h-4 w-4 text-destructive" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-destructive">
+                {stats.data?.sansCouverture?.toLocaleString("fr-FR") ?? "—"}
+              </div>
+              <p className="text-xs text-muted-foreground">sans couverture réseau</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-sm font-medium">Avec couverture</CardTitle>
+              <Signal className="h-4 w-4 text-ci-green" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-ci-green">
+                {stats.data?.avecCouverture?.toLocaleString("fr-FR") ?? "—"}
+              </div>
+              <p className="text-xs text-muted-foreground">couvertes (2G/3G/4G)</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-sm font-medium">Imports</CardTitle>
+              <Upload className="h-4 w-4 text-muted-foreground" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold">{stats.data?.totalImports ?? "—"}</div>
+              <p className="text-xs text-muted-foreground">fichiers importés</p>
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-3">
+          <Card className="cursor-pointer hover:shadow-md transition-shadow" onClick={() => setLocation("/upload")}>
+            <CardContent className="flex items-center gap-4 p-6">
+              <div className="h-12 w-12 rounded-lg bg-ci-orange/10 flex items-center justify-center shrink-0">
+                <Upload className="h-6 w-6 text-ci-orange" />
+              </div>
+              <div>
+                <h3 className="font-semibold">Importer des données</h3>
+                <p className="text-sm text-muted-foreground">Charger un fichier Excel ou CSV</p>
               </div>
             </CardContent>
           </Card>
 
-          {/* Bouton de connexion */}
-          <div className="space-y-3">
-            <Button
-              size="lg"
-              className="w-full h-12 text-base font-medium touch-target"
-              onClick={() => { window.location.href = getLoginUrl(); }}
-            >
-              Se connecter
-              <ArrowRight className="w-4 h-4 ml-2" />
-            </Button>
-            <p className="text-center text-[11px] text-muted-foreground">
-              Accès réservé aux emails professionnels<br />
-              @gouv.ci · @ansut.ci · @telecom.gouv.ci
-            </p>
-          </div>
-
-          {/* Features */}
-          <div className="grid grid-cols-4 gap-3 pt-4">
-            {[
-              { icon: CreditCard, label: "Carte pro" },
-              { icon: QrCode, label: "QR Code" },
-              { icon: Download, label: "vCard" },
-              { icon: Share2, label: "Partage" },
-            ].map((f) => (
-              <div key={f.label} className="flex flex-col items-center gap-1.5 text-center">
-                <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center">
-                  <f.icon className="w-4.5 h-4.5 text-muted-foreground" />
-                </div>
-                <span className="text-[10px] text-muted-foreground font-medium">{f.label}</span>
+          <Card className="cursor-pointer hover:shadow-md transition-shadow" onClick={() => setLocation("/scoring")}>
+            <CardContent className="flex items-center gap-4 p-6">
+              <div className="h-12 w-12 rounded-lg bg-blue-500/10 flex items-center justify-center shrink-0">
+                <BarChart3 className="h-6 w-6 text-blue-500" />
               </div>
-            ))}
-          </div>
-        </div>
-      </main>
+              <div>
+                <h3 className="font-semibold">Configurer le scoring</h3>
+                <p className="text-sm text-muted-foreground">Ajuster les critères et pondérations</p>
+              </div>
+            </CardContent>
+          </Card>
 
-      {/* Footer */}
-      <footer className="px-4 py-4 text-center safe-area-bottom">
-        <p className="text-[10px] text-muted-foreground">
-          ANSUT — Agence Nationale du Service Universel des Télécommunications
-        </p>
-      </footer>
-    </div>
+          <Card className="cursor-pointer hover:shadow-md transition-shadow" onClick={() => setLocation("/resultats")}>
+            <CardContent className="flex items-center gap-4 p-6">
+              <div className="h-12 w-12 rounded-lg bg-ci-green/10 flex items-center justify-center shrink-0">
+                <BarChart3 className="h-6 w-6 text-ci-green" />
+              </div>
+              <div>
+                <h3 className="font-semibold">Voir les résultats</h3>
+                <p className="text-sm text-muted-foreground">Liste priorisée et exports</p>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Imports récents</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {recentImports.data && recentImports.data.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b">
+                      <th className="text-left py-2 px-3 font-medium">Source</th>
+                      <th className="text-left py-2 px-3 font-medium">Fichier</th>
+                      <th className="text-right py-2 px-3 font-medium">Valides</th>
+                      <th className="text-right py-2 px-3 font-medium">Erreurs</th>
+                      <th className="text-right py-2 px-3 font-medium">Doublons</th>
+                      <th className="text-left py-2 px-3 font-medium">Statut</th>
+                      <th className="text-left py-2 px-3 font-medium">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentImports.data.slice(0, 10).map((imp: any) => (
+                      <tr key={imp.id} className="border-b last:border-0 hover:bg-muted/50">
+                        <td className="py-2 px-3">
+                          <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-1 text-xs font-medium">
+                            {imp.source}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 max-w-[200px] truncate">{imp.nomFichier}</td>
+                        <td className="py-2 px-3 text-right text-ci-green font-medium">{imp.nbLignesValides ?? 0}</td>
+                        <td className="py-2 px-3 text-right text-destructive">{imp.nbLignesErreur ?? 0}</td>
+                        <td className="py-2 px-3 text-right text-muted-foreground">{imp.nbDoublons ?? 0}</td>
+                        <td className="py-2 px-3">
+                          <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                            imp.statut === "valide" ? "bg-green-100 text-green-700" :
+                            imp.statut === "erreur" ? "bg-red-100 text-red-700" :
+                            imp.statut === "en_cours" ? "bg-yellow-100 text-yellow-700" :
+                            "bg-gray-100 text-gray-700"
+                          }`}>
+                            {imp.statut}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-muted-foreground">
+                          {imp.createdAt ? new Date(imp.createdAt).toLocaleDateString("fr-FR") : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-center py-8 text-muted-foreground">
+                <Upload className="h-8 w-8 mx-auto mb-2 opacity-50" />
+                <p>Aucun import pour le moment</p>
+                <Button variant="outline" className="mt-3" onClick={() => setLocation("/upload")}>
+                  Importer des données
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </DashboardLayout>
   );
 }

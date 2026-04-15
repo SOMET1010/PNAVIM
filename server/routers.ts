@@ -4,13 +4,23 @@ import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, adminProcedure, router } from "./_core/trpc";
 import { z } from "zod";
 import * as db from "./db";
-import { sendEmail, generateOtpCode, buildOtpEmailHtml } from "./messaging";
+import * as XLSX from "xlsx";
+import {
+  suggestMapping,
+  consolidateRows,
+  SYSTEM_FIELDS,
+  type ColumnMapping,
+  type ParsedRow,
+} from "./consolidation";
+import { calculerScoresBatch } from "./scoring";
+import { chatWithAssistant, explainLocaliteScore } from "./assistant";
 
 export const appRouter = router({
   system: systemRouter,
 
+  // ==================== AUTH ====================
   auth: router({
-    me: publicProcedure.query(opts => opts.ctx.user),
+    me: publicProcedure.query((opts) => opts.ctx.user),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
@@ -18,286 +28,353 @@ export const appRouter = router({
     }),
   }),
 
-  // ==================== OTP VERIFICATION ====================
-  otp: router({
-    /**
-     * Vérifier si l'email est dans un domaine autorisé
-     */
-    checkDomain: protectedProcedure.input(z.object({
-      email: z.string().email(),
-    })).mutation(async ({ input }) => {
-      const allowed = await db.isDomainAllowed(input.email);
-      return { allowed };
-    }),
-
-    /**
-     * Envoyer un OTP par email via la gateway ANSUT
-     * - Vérifie que le domaine est autorisé
-     * - Limite le nombre de tentatives (max 5 en 5 minutes)
-     * - Génère un code à 6 chiffres
-     * - Envoie l'email via l'API ANSUT
-     * - Stocke le code en BDD
-     */
-    sendEmail: protectedProcedure.input(z.object({
-      email: z.string().email(),
-    })).mutation(async ({ ctx, input }) => {
-      // 1. Vérifier le domaine
-      const allowed = await db.isDomainAllowed(input.email);
-      if (!allowed) {
-        return {
-          success: false,
-          error: "domain_not_allowed",
-          message: "Ce domaine email n'est pas autorisé. Seuls les domaines professionnels de l'administration ivoirienne sont acceptés.",
-        };
-      }
-
-      // 2. Rate limiting : max 5 OTP en 5 minutes
-      const attempts = await db.getOtpAttempts(input.email, 5);
-      if (attempts >= 5) {
-        return {
-          success: false,
-          error: "rate_limited",
-          message: "Trop de tentatives. Veuillez réessayer dans quelques minutes.",
-        };
-      }
-
-      // 3. Générer le code OTP
-      const code = generateOtpCode();
-
-      // 4. Stocker en BDD
-      await db.createOtp(input.email, code);
-
-      // 5. Envoyer l'email via la gateway ANSUT
-      const emailHtml = buildOtpEmailHtml(code);
-      const result = await sendEmail({
-        to: input.email,
-        subject: "CarteCI — Code de vérification",
-        content: emailHtml,
-        isHtml: true,
-      });
-
-      // 6. Logger l'action
-      await db.addLog({
-        userId: ctx.user.id,
-        action: "otp_send_email",
-        details: `OTP envoyé à ${input.email} — ${result.success ? "succès" : "échec: " + result.error}`,
-      });
-
-      if (!result.success) {
-        return {
-          success: false,
-          error: "send_failed",
-          message: "L'envoi de l'email a échoué. Veuillez réessayer.",
-        };
-      }
-
-      return {
-        success: true,
-        message: "Code de vérification envoyé à votre adresse email.",
-      };
-    }),
-
-    /**
-     * Vérifier le code OTP saisi par l'utilisateur
-     * - Vérifie le code en BDD (non expiré, non utilisé)
-     * - Met à jour l'email de l'utilisateur
-     * - Active la carte de visite
-     */
-    verify: protectedProcedure.input(z.object({
-      email: z.string().email(),
-      code: z.string().length(6),
-    })).mutation(async ({ ctx, input }) => {
-      // 1. Vérifier le code OTP
-      const valid = await db.verifyOtp(input.email, input.code);
-
-      if (!valid) {
-        await db.addLog({
-          userId: ctx.user.id,
-          action: "otp_verify_failed",
-          details: `Vérification OTP échouée pour ${input.email}`,
-        });
-        return {
-          success: false,
-          error: "invalid_code",
-          message: "Code invalide ou expiré. Veuillez réessayer.",
-        };
-      }
-
-      // 2. Mettre à jour l'email de l'utilisateur et activer la carte
-      await db.updateUserCard(ctx.user.id, { email: input.email });
-      await db.updateUserStatus(ctx.user.id, "active");
-
-      // 3. Logger le succès
-      await db.addLog({
-        userId: ctx.user.id,
-        action: "otp_verify_success",
-        details: `Email vérifié: ${input.email}`,
-      });
-
-      return {
-        success: true,
-        message: "Email vérifié avec succès. Votre carte est maintenant active.",
-      };
-    }),
-
-    /**
-     * Vérifier si l'utilisateur a déjà vérifié son email
-     */
-    status: protectedProcedure.query(async ({ ctx }) => {
-      const user = await db.getUserById(ctx.user.id);
-      if (!user) return { verified: false, email: null };
-      
-      // Un utilisateur est considéré "vérifié" si son email est défini et sa carte est active
-      const verified = !!user.email && user.cardStatus === "active";
-      return { verified, email: user.email };
-    }),
-  }),
-
-  // ==================== CARTE DE VISITE ====================
-  card: router({
-    getMyCard: protectedProcedure.query(async ({ ctx }) => {
-      const user = await db.getUserById(ctx.user.id);
-      if (!user) return null;
-      return {
-        id: user.id,
-        prenom: user.prenom,
-        nom: user.nom,
-        fonction: user.fonction,
-        direction: user.direction,
-        organisation: user.organisation,
-        email: user.email,
-        telephone: user.telephone,
-        telephoneFixe: user.telephoneFixe,
-        adresse: user.adresse,
-        siteWeb: user.siteWeb,
-        photoUrl: user.photoUrl,
-        cardStatus: user.cardStatus,
-      };
-    }),
-
-    updateMyCard: protectedProcedure.input(z.object({
-      prenom: z.string().optional(),
-      nom: z.string().optional(),
-      fonction: z.string().optional(),
-      direction: z.string().optional(),
-      organisation: z.string().optional(),
-      telephone: z.string().optional(),
-      telephoneFixe: z.string().optional(),
-      adresse: z.string().optional(),
-      siteWeb: z.string().optional(),
-      photoUrl: z.string().optional(),
-    })).mutation(async ({ ctx, input }) => {
-      await db.updateUserCard(ctx.user.id, input);
-      await db.addLog({
-        userId: ctx.user.id,
-        action: "card_update",
-        details: `Mise à jour carte de visite`,
-      });
-      return { success: true };
-    }),
-
-    getPublicCard: publicProcedure.input(z.object({
-      userId: z.number(),
-    })).query(async ({ input }) => {
-      const user = await db.getUserById(input.userId);
-      if (!user || user.cardStatus !== "active") return null;
-      return {
-        id: user.id,
-        prenom: user.prenom,
-        nom: user.nom,
-        fonction: user.fonction,
-        direction: user.direction,
-        organisation: user.organisation,
-        email: user.email,
-        telephone: user.telephone,
-        telephoneFixe: user.telephoneFixe,
-        adresse: user.adresse,
-        siteWeb: user.siteWeb,
-        photoUrl: user.photoUrl,
-      };
-    }),
-  }),
-
-  // ==================== ADMIN ====================
-  admin: router({
-    stats: adminProcedure.query(async () => {
+  // ==================== DASHBOARD ====================
+  dashboard: router({
+    stats: protectedProcedure.query(async () => {
       return db.getDashboardStats();
     }),
+    recentImports: protectedProcedure.query(async () => {
+      return db.getAllImports();
+    }),
+    recentLogs: protectedProcedure.query(async () => {
+      return db.getRecentLogs(50);
+    }),
+  }),
 
-    listUsers: adminProcedure.query(async () => {
-      return db.getAllUsers();
+  // ==================== UPLOAD & IMPORT ====================
+  upload: router({
+    /**
+     * Analyser un fichier uploadé et retourner les colonnes pour le mapping
+     */
+    analyzeFile: protectedProcedure
+      .input(
+        z.object({
+          fileContent: z.string(), // Base64 encoded
+          fileName: z.string(),
+          source: z.enum(["ANSTAT", "ARTCI", "PNCR", "PADCI", "MTNIT", "AIGF", "AUTRE"]),
+          sheetName: z.string().optional(),
+        })
+      )
+      .mutation(async ({ input }) => {
+        try {
+          const buffer = Buffer.from(input.fileContent, "base64");
+          const workbook = XLSX.read(buffer, { type: "buffer" });
+
+          const sheetNames = workbook.SheetNames;
+          const targetSheet = input.sheetName ?? sheetNames[0];
+          const worksheet = workbook.Sheets[targetSheet];
+
+          if (!worksheet) {
+            return { success: false, error: "Feuille introuvable", columns: [], sheetNames, preview: [] };
+          }
+
+          const data: ParsedRow[] = XLSX.utils.sheet_to_json(worksheet, { defval: null });
+          const columns = data.length > 0 ? Object.keys(data[0]) : [];
+          const suggestedMapping = suggestMapping(columns);
+          const preview = data.slice(0, 10);
+
+          return {
+            success: true,
+            columns,
+            sheetNames,
+            suggestedMapping,
+            preview,
+            totalRows: data.length,
+          };
+        } catch (error: any) {
+          return { success: false, error: error.message, columns: [], sheetNames: [], preview: [] };
+        }
+      }),
+
+    /**
+     * Importer les données avec le mapping validé
+     */
+    importData: protectedProcedure
+      .input(
+        z.object({
+          fileContent: z.string(),
+          fileName: z.string(),
+          source: z.enum(["ANSTAT", "ARTCI", "PNCR", "PADCI", "MTNIT", "AIGF", "AUTRE"]),
+          sheetName: z.string().optional(),
+          mapping: z.array(
+            z.object({
+              source: z.string(),
+              target: z.string().nullable(),
+            })
+          ),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          const buffer = Buffer.from(input.fileContent, "base64");
+          const workbook = XLSX.read(buffer, { type: "buffer" });
+          const targetSheet = input.sheetName ?? workbook.SheetNames[0];
+          const worksheet = workbook.Sheets[targetSheet];
+
+          if (!worksheet) {
+            return { success: false, error: "Feuille introuvable" };
+          }
+
+          const data: ParsedRow[] = XLSX.utils.sheet_to_json(worksheet, { defval: null });
+
+          // Créer l'enregistrement d'import
+          const importId = await db.createImport({
+            source: input.source,
+            nomFichier: input.fileName,
+            tailleFichier: buffer.length,
+            nbLignesTotal: data.length,
+            statut: "en_cours",
+            mapping: input.mapping,
+            userId: ctx.user.id,
+          });
+
+          // Consolider les données
+          const mappingTyped: ColumnMapping[] = input.mapping.map((m) => ({
+            source: m.source,
+            target: (m.target as any) ?? null,
+          }));
+
+          const result = consolidateRows(data, mappingTyped, input.source, importId);
+
+          // Insérer les localités valides
+          if (result.validRows.length > 0) {
+            await db.insertLocalites(result.validRows);
+          }
+
+          // Mettre à jour l'import
+          await db.updateImport(importId, {
+            nbLignesValides: result.stats.lignesValides,
+            nbLignesErreur: result.stats.lignesErreur,
+            nbDoublons: result.stats.doublons,
+            statut: "valide",
+            erreurs: result.invalidRows.length > 0
+              ? result.invalidRows.slice(0, 100).map((r) => ({
+                  errors: r.errors,
+                  row: Object.fromEntries(
+                    Object.entries(r.row).slice(0, 5)
+                  ),
+                }))
+              : null,
+          });
+
+          // Logger
+          await db.addLog({
+            userId: ctx.user.id,
+            action: "import_data",
+            details: `Import ${input.source}: ${result.stats.lignesValides} valides, ${result.stats.lignesErreur} erreurs, ${result.stats.doublons} doublons`,
+          });
+
+          return {
+            success: true,
+            importId,
+            stats: result.stats,
+          };
+        } catch (error: any) {
+          return { success: false, error: error.message };
+        }
+      }),
+
+    /**
+     * Historique des imports
+     */
+    history: protectedProcedure.query(async () => {
+      return db.getAllImports();
     }),
 
-    updateCardStatus: adminProcedure.input(z.object({
-      userId: z.number(),
-      status: z.enum(["active", "inactive", "pending"]),
-    })).mutation(async ({ ctx, input }) => {
-      await db.updateUserStatus(input.userId, input.status);
+    /**
+     * Supprimer un import et ses localités associées
+     */
+    deleteImport: adminProcedure
+      .input(z.object({ importId: z.number() }))
+      .mutation(async ({ ctx, input }) => {
+        await db.deleteLocalitesByImportId(input.importId);
+        await db.updateImport(input.importId, { statut: "annule" });
+        await db.addLog({
+          userId: ctx.user.id,
+          action: "import_delete",
+          details: `Import #${input.importId} supprimé`,
+        });
+        return { success: true };
+      }),
+
+    /**
+     * Retourner les champs système disponibles pour le mapping
+     */
+    systemFields: publicProcedure.query(() => SYSTEM_FIELDS),
+  }),
+
+  // ==================== LOCALITES ====================
+  localites: router({
+    list: protectedProcedure
+      .input(
+        z.object({
+          region: z.string().optional(),
+          departement: z.string().optional(),
+          search: z.string().optional(),
+          hasScore: z.boolean().optional(),
+          limit: z.number().min(1).max(1000).optional(),
+          offset: z.number().min(0).optional(),
+        }).optional()
+      )
+      .query(async ({ input }) => {
+        return db.getAllLocalites(input ?? {});
+      }),
+
+    getById: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .query(async ({ input }) => {
+        return db.getLocaliteById(input.id);
+      }),
+
+    regions: protectedProcedure.query(async () => {
+      return db.getDistinctRegions();
+    }),
+
+    departements: protectedProcedure
+      .input(z.object({ region: z.string().optional() }).optional())
+      .query(async ({ input }) => {
+        return db.getDistinctDepartements(input?.region);
+      }),
+
+    stats: protectedProcedure.query(async () => {
+      return db.getLocalitesStats();
+    }),
+  }),
+
+  // ==================== SCORING ====================
+  scoring: router({
+    /**
+     * Récupérer les paramètres de scoring
+     */
+    getParametres: protectedProcedure.query(async () => {
+      await db.initDefaultScoringParams();
+      return db.getParametresScoring();
+    }),
+
+    /**
+     * Mettre à jour le poids d'un paramètre
+     */
+    updatePoids: protectedProcedure
+      .input(z.object({ id: z.number(), poids: z.number().min(0).max(100) }))
+      .mutation(async ({ ctx, input }) => {
+        await db.updateParametrePoids(input.id, input.poids);
+        await db.addLog({
+          userId: ctx.user.id,
+          action: "scoring_update_poids",
+          details: `Paramètre #${input.id} → poids ${input.poids}`,
+        });
+        return { success: true };
+      }),
+
+    /**
+     * Activer/désactiver un paramètre
+     */
+    toggleParametre: protectedProcedure
+      .input(z.object({ id: z.number(), actif: z.boolean() }))
+      .mutation(async ({ ctx, input }) => {
+        await db.toggleParametreActif(input.id, input.actif);
+        await db.addLog({
+          userId: ctx.user.id,
+          action: "scoring_toggle",
+          details: `Paramètre #${input.id} → ${input.actif ? "actif" : "inactif"}`,
+        });
+        return { success: true };
+      }),
+
+    /**
+     * Recalculer tous les scores
+     */
+    recalculate: protectedProcedure.mutation(async ({ ctx }) => {
+      const parametres = await db.getParametresScoring();
+      const { data: allLocalites } = await db.getAllLocalites({ limit: 100000 });
+
+      const results = calculerScoresBatch(allLocalites, parametres);
+
+      // Mettre à jour les scores en DB
+      const updates = results.map((r, idx) => ({
+        id: r.localiteId,
+        scoreTotal: r.scoreTotal,
+        rangPriorite: idx + 1,
+      }));
+
+      await db.updateLocaliteScores(updates);
+
       await db.addLog({
         userId: ctx.user.id,
-        action: "admin_card_status",
-        details: `Statut carte #${input.userId} → ${input.status}`,
+        action: "scoring_recalculate",
+        details: `Recalcul de ${results.length} localités`,
       });
-      return { success: true };
-    }),
 
-    updateUserRole: adminProcedure.input(z.object({
-      userId: z.number(),
-      role: z.enum(["user", "admin", "superadmin"]),
-    })).mutation(async ({ ctx, input }) => {
-      await db.updateUserRole(input.userId, input.role);
-      await db.addLog({
-        userId: ctx.user.id,
-        action: "admin_role_change",
-        details: `Rôle utilisateur #${input.userId} → ${input.role}`,
-      });
-      return { success: true };
+      return { success: true, count: results.length };
     }),
+  }),
 
-    listDomains: adminProcedure.query(async () => {
-      return db.getAllDomains();
-    }),
+  // ==================== EXPORT ====================
+  export: router({
+    /**
+     * Exporter les données en JSON (le client convertira en CSV/Excel)
+     */
+    getData: protectedProcedure
+      .input(
+        z.object({
+          type: z.enum(["brut", "enrichi", "score"]),
+          region: z.string().optional(),
+          departement: z.string().optional(),
+          limit: z.number().optional(),
+        })
+      )
+      .query(async ({ input }) => {
+        const { data } = await db.getAllLocalites({
+          region: input.region,
+          departement: input.departement,
+          limit: input.limit ?? 100000,
+          hasScore: input.type === "score" ? true : undefined,
+        });
+        return data;
+      }),
+  }),
 
-    addDomain: adminProcedure.input(z.object({
-      domaine: z.string().min(3),
-    })).mutation(async ({ ctx, input }) => {
-      await db.addDomain(input.domaine);
-      await db.addLog({
-        userId: ctx.user.id,
-        action: "admin_domain_add",
-        details: `Domaine ajouté: ${input.domaine}`,
-      });
-      return { success: true };
-    }),
+  // ==================== ASSISTANT IA ====================
+  assistant: router({
+    chat: protectedProcedure
+      .input(
+        z.object({
+          message: z.string().min(1).max(2000),
+          history: z.array(
+            z.object({
+              role: z.enum(["user", "assistant", "system"]),
+              content: z.string(),
+            })
+          ).optional(),
+        })
+      )
+      .mutation(async ({ input }) => {
+        const parametres = await db.getParametresScoring();
+        const stats = await db.getLocalitesStats();
+        const { data: topLocalites } = await db.getAllLocalites({ limit: 50, hasScore: true });
 
-    toggleDomain: adminProcedure.input(z.object({
-      id: z.number(),
-      actif: z.boolean(),
-    })).mutation(async ({ ctx, input }) => {
-      await db.toggleDomain(input.id, input.actif);
-      await db.addLog({
-        userId: ctx.user.id,
-        action: "admin_domain_toggle",
-        details: `Domaine #${input.id} → ${input.actif ? "actif" : "inactif"}`,
-      });
-      return { success: true };
-    }),
+        const response = await chatWithAssistant(
+          input.message,
+          input.history ?? [],
+          topLocalites,
+          parametres,
+          stats
+        );
 
-    deleteDomain: adminProcedure.input(z.object({
-      id: z.number(),
-    })).mutation(async ({ ctx, input }) => {
-      await db.deleteDomain(input.id);
-      await db.addLog({
-        userId: ctx.user.id,
-        action: "admin_domain_delete",
-        details: `Domaine #${input.id} supprimé`,
-      });
-      return { success: true };
-    }),
+        return { response };
+      }),
 
-    recentLogs: adminProcedure.query(async () => {
-      return db.getRecentLogs(100);
-    }),
+    explainScore: protectedProcedure
+      .input(z.object({ localiteId: z.number() }))
+      .mutation(async ({ input }) => {
+        const localite = await db.getLocaliteById(input.localiteId);
+        if (!localite) return { explanation: "Localité introuvable." };
+
+        const parametres = await db.getParametresScoring();
+        const explanation = await explainLocaliteScore(localite, parametres);
+
+        return { explanation };
+      }),
   }),
 });
 

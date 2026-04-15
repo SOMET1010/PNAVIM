@@ -1,9 +1,17 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, boolean } from "drizzle-orm/mysql-core";
+import {
+  int,
+  mysqlEnum,
+  mysqlTable,
+  text,
+  timestamp,
+  varchar,
+  boolean,
+  float,
+  json,
+  bigint,
+} from "drizzle-orm/mysql-core";
 
-/**
- * Table USERS — Agents de l'administration ivoirienne
- * Combine l'auth Manus OAuth avec les données de carte de visite
- */
+// ==================== USERS (conservé du scaffold) ====================
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
   openId: varchar("openId", { length: 64 }).notNull().unique(),
@@ -14,66 +22,98 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
-
-  // Champs carte de visite
-  prenom: varchar("prenom", { length: 100 }),
-  nom: varchar("nom", { length: 100 }),
-  fonction: varchar("fonction", { length: 200 }),
-  direction: varchar("direction", { length: 200 }),
-  organisation: varchar("organisation", { length: 200 }),
-  telephone: varchar("telephone", { length: 30 }),
-  telephoneFixe: varchar("telephoneFixe", { length: 30 }),
-  adresse: text("adresse"),
-  siteWeb: varchar("siteWeb", { length: 300 }),
-  photoUrl: text("photoUrl"),
-  
-  // Statut de la carte
-  cardStatus: mysqlEnum("cardStatus", ["active", "inactive", "pending"]).default("pending").notNull(),
 });
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 
-/**
- * Table DOMAINS — Whitelist des domaines email autorisés
- */
-export const domains = mysqlTable("domains", {
+// ==================== LOCALITES CONSOLIDEES ====================
+export const localites = mysqlTable("localites", {
   id: int("id").autoincrement().primaryKey(),
-  domaine: varchar("domaine", { length: 200 }).notNull().unique(),
-  actif: boolean("actif").default(true).notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  codeLocalite: varchar("code_localite", { length: 50 }),
+  nomLocalite: varchar("nom_localite", { length: 300 }).notNull(),
+  district: varchar("district", { length: 200 }),
+  region: varchar("region", { length: 200 }),
+  departement: varchar("departement", { length: 200 }),
+  sousPrefecture: varchar("sous_prefecture", { length: 200 }),
+  commune: varchar("commune", { length: 200 }),
+  typeLocalite: varchar("type_localite", { length: 100 }),
+  latitude: float("latitude"),
+  longitude: float("longitude"),
+  zoneFrontaliere: boolean("zone_frontaliere").default(false),
+  population: int("population"),
+  populationEstimee: int("population_estimee"),
+  couverture2g: boolean("couverture_2g").default(false),
+  couverture3g: boolean("couverture_3g").default(false),
+  couverture4g: boolean("couverture_4g").default(false),
+  serviceEffectif: boolean("service_effectif").default(false),
+  operateur: varchar("operateur", { length: 200 }),
+  avecSite: boolean("avec_site").default(false),
+  electricite: boolean("electricite").default(false),
+  accessibilite: varchar("accessibilite", { length: 100 }),
+  ecole: boolean("ecole").default(false),
+  centreSante: boolean("centre_sante").default(false),
+  structureAdministrative: boolean("structure_administrative").default(false),
+  critereStrategique: varchar("critere_strategique", { length: 300 }),
+  // Scoring
+  scoreTotal: float("score_total").default(0),
+  rangPriorite: int("rang_priorite"),
+  // Métadonnées
+  sourceImport: varchar("source_import", { length: 100 }),
+  importId: int("import_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
 });
 
-export type Domain = typeof domains.$inferSelect;
-export type InsertDomain = typeof domains.$inferInsert;
+export type Localite = typeof localites.$inferSelect;
+export type InsertLocalite = typeof localites.$inferInsert;
 
-/**
- * Table LOGS — Journalisation des actions
- */
+// ==================== PARAMETRES DE SCORING ====================
+export const parametresScoring = mysqlTable("parametres_scoring", {
+  id: int("id").autoincrement().primaryKey(),
+  critere: varchar("critere", { length: 100 }).notNull(),
+  label: varchar("label", { length: 200 }).notNull(),
+  description: text("description"),
+  poids: float("poids").default(1).notNull(),
+  actif: boolean("actif").default(true).notNull(),
+  ordre: int("ordre").default(0).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+});
+
+export type ParametreScoring = typeof parametresScoring.$inferSelect;
+export type InsertParametreScoring = typeof parametresScoring.$inferInsert;
+
+// ==================== IMPORTS ====================
+export const imports = mysqlTable("imports", {
+  id: int("id").autoincrement().primaryKey(),
+  source: varchar("source", { length: 100 }).notNull(),
+  nomFichier: varchar("nom_fichier", { length: 500 }).notNull(),
+  tailleFichier: bigint("taille_fichier", { mode: "number" }),
+  nbLignesTotal: int("nb_lignes_total").default(0),
+  nbLignesValides: int("nb_lignes_valides").default(0),
+  nbLignesErreur: int("nb_lignes_erreur").default(0),
+  nbDoublons: int("nb_doublons").default(0),
+  statut: mysqlEnum("statut", ["en_cours", "valide", "erreur", "annule"]).default("en_cours").notNull(),
+  mapping: json("mapping"),
+  erreurs: json("erreurs"),
+  userId: int("user_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+});
+
+export type Import = typeof imports.$inferSelect;
+export type InsertImport = typeof imports.$inferInsert;
+
+// ==================== LOGS ====================
 export const logs = mysqlTable("logs", {
   id: int("id").autoincrement().primaryKey(),
-  userId: int("userId"),
+  userId: int("user_id"),
   action: varchar("action", { length: 200 }).notNull(),
   details: text("details"),
-  ipAddress: varchar("ipAddress", { length: 45 }),
+  ipAddress: varchar("ip_address", { length: 45 }),
   timestamp: timestamp("timestamp").defaultNow().notNull(),
 });
 
 export type Log = typeof logs.$inferSelect;
 export type InsertLog = typeof logs.$inferInsert;
-
-/**
- * Table OTP_CODES — Codes OTP pour vérification email
- */
-export const otpCodes = mysqlTable("otp_codes", {
-  id: int("id").autoincrement().primaryKey(),
-  email: varchar("email", { length: 320 }).notNull(),
-  code: varchar("code", { length: 6 }).notNull(),
-  expiresAt: timestamp("expiresAt").notNull(),
-  used: boolean("used").default(false).notNull(),
-  attempts: int("attempts").default(0).notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
-
-export type OtpCode = typeof otpCodes.$inferSelect;
-export type InsertOtpCode = typeof otpCodes.$inferInsert;
