@@ -1,0 +1,52 @@
+# CI qualité PNAVIM — Azure Pipelines (DevOps-ANSUT / PASS-Patrick-Dev)
+# Modèle : maestro-quality (pipeline n° 44). Lancement manuel / API uniquement.
+trigger: none
+pr: none
+
+name: PNAVIM-quality-$(Date:yyyyMMdd)$(Rev:.r)
+
+pool:
+  vmImage: ubuntu-22.04
+
+variables:
+  CI: 'true'
+
+jobs:
+  - job: quality
+    displayName: 'TypeScript, tests, build'
+    timeoutInMinutes: 20
+    steps:
+      - checkout: self
+        clean: true
+
+      - task: NodeTool@0
+        displayName: 'Node.js 22'
+        inputs:
+          versionSpec: '22.x'
+
+      - bash: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if npm install --global --no-audit --no-fund pnpm@10.4.1; then
+              pnpm --version
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "##vso[task.logissue type=error]pnpm install failed after three attempts"
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+        displayName: 'Install pinned pnpm with bounded retries'
+
+      - bash: pnpm install --frozen-lockfile
+        displayName: 'Install locked dependencies'
+
+      - bash: pnpm run check
+        displayName: 'TypeScript strict'
+
+      - bash: pnpm run test
+        displayName: 'Unit and integration tests'
+
+      - bash: pnpm run build
+        displayName: 'Production build'
